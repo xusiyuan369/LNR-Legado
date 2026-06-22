@@ -4,6 +4,8 @@ import com.legado.lnr.model.LegadoBookSource
 import com.legado.lnr.utils.ErrorHandler
 import com.legado.lnr.utils.Logger
 import com.legado.lnr.utils.RuleExecutor
+import com.legado.lnr.utils.UrlBuilder
+import com.legado.lnr.utils.UrlRequest
 import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -20,15 +22,15 @@ object SearchAdapter {
         try {
             Logger.d("开始搜索: $keyword, 书源: ${source.bookSourceName}")
 
-            val searchUrl = buildSearchUrl(source.searchUrl, keyword)
-            if (searchUrl.isBlank()) {
+            if (source.searchUrl.isBlank()) {
                 Logger.w("搜索 URL 为空")
                 return@flow
             }
 
-            Logger.d("搜索 URL: $searchUrl")
+            val request = buildSearchRequest(source.searchUrl, keyword, source.headerMap)
+            Logger.d("搜索 URL: ${request.url}, method: ${request.method}")
 
-            val html = RuleExecutor.fetchUrl(searchUrl, source.headerMap)
+            val html = RuleExecutor.fetchUrl(request)
             if (html.isBlank()) {
                 Logger.w("搜索结果为空")
                 return@flow
@@ -46,19 +48,30 @@ object SearchAdapter {
         }
     }
 
-    private fun buildSearchUrl(template: String, keyword: String): String {
-        var url = template
-        url = url.replace("{{key}}", java.net.URLEncoder.encode(keyword, "UTF-8"))
-        url = url.replace("{{searchKey}}", java.net.URLEncoder.encode(keyword, "UTF-8"))
-        url = url.replace("{{page}}", "1")
-
+    /**
+     * 构建搜索请求，支持 POST/headers/编码选项
+     */
+    private fun buildSearchRequest(
+        template: String,
+        keyword: String,
+        defaultHeaders: Map<String, String>
+    ): UrlRequest {
         // 处理 JS 动态 URL
-        if (url.startsWith("js:") || url.startsWith("@js:")) {
-            val js = url.removePrefix("js:").removePrefix("@js:")
-            url = RuleExecutor.executeJS(js, keyword) ?: ""
+        var urlTemplate = template
+        if (urlTemplate.startsWith("js:") || urlTemplate.startsWith("@js:")) {
+            val js = urlTemplate.removePrefix("js:").removePrefix("@js:")
+            val jsResult = RuleExecutor.executeJS(js, keyword)
+            if (!jsResult.isNullOrBlank()) {
+                urlTemplate = jsResult
+            }
         }
 
-        return url
+        val variables = mapOf(
+            "key" to keyword,
+            "searchKey" to keyword,
+            "page" to "1"
+        )
+        return UrlBuilder.parse(urlTemplate, variables, defaultHeaders)
     }
 
     private suspend fun parseSearchResults(html: String, source: LegadoBookSource): List<SearchResult> {
@@ -71,24 +84,22 @@ object SearchAdapter {
         return ErrorHandler.safeExecute(emptyList()) { errorMessage ->
             Logger.e("解析搜索结果失败: $errorMessage")
         } {
-            val bookList = RuleExecutor.executeRule(html, rule.bookList)
-            if (bookList is List<*>) {
-                bookList.mapNotNull { item ->
-                    parseSearchItem(item, rule, source)
-                }
-            } else {
-                emptyList()
+            val bookList = RuleExecutor.getElements(html, rule.bookList)
+            if (bookList.isEmpty()) return@safeExecute emptyList()
+
+            val results = mutableListOf<SearchResult>()
+            for (item in bookList) {
+                parseSearchItem(item, rule, source)?.let { results.add(it) }
             }
+            results
         }
     }
 
-    private fun parseSearchItem(
-        item: Any?,
+    private suspend fun parseSearchItem(
+        item: Any,
         rule: com.legado.lnr.model.RuleSearch,
         source: LegadoBookSource
     ): SearchResult? {
-        if (item == null) return null
-
         return ErrorHandler.safeExecute(null) { errorMessage ->
             Logger.e("解析单个搜索结果失败: $errorMessage")
         } {
@@ -96,22 +107,39 @@ object SearchAdapter {
             val author = RuleExecutor.getStringFromElement(item, rule.author)
             val coverUrl = RuleExecutor.getStringFromElement(item, rule.coverUrl)
             val intro = RuleExecutor.getStringFromElement(item, rule.intro)
-            val kind = RuleExecutor.getStringFromElement(item, rule.kind)
-            val lastChapter = RuleExecutor.getStringFromElement(item, rule.lastChapter)
             val bookUrl = RuleExecutor.getStringFromElement(item, rule.bookUrl)
 
             if (name.isBlank() && bookUrl.isBlank()) return@safeExecute null
 
+            val resolvedBookUrl = if (bookUrl.isNotBlank()) {
+                resolveUrl(source.bookSourceUrl, bookUrl)
+            } else ""
+
             SearchResult(
-                id = bookUrl.ifBlank { name.hashCode().toString() },
+                id = resolvedBookUrl.ifBlank { name.hashCode().toString() },
                 title = name,
                 author = author,
-                coverUrl = coverUrl,
+                coverUrl = resolveUrl(source.bookSourceUrl, coverUrl),
                 description = intro,
                 wordCount = "",
                 sourceId = source.bookSourceUrl,
                 sourceName = source.bookSourceName
             )
+        }
+    }
+
+    /**
+     * 解析相对 URL 为绝对 URL
+     */
+    private fun resolveUrl(baseUrl: String, url: String): String {
+        if (url.isBlank()) return ""
+        if (url.startsWith("http")) return url
+        if (url.startsWith("//")) return "https:$url"
+        return try {
+            val base = java.net.URL(baseUrl)
+            java.net.URL(base, url).toString()
+        } catch (e: Exception) {
+            "${baseUrl.trimEnd('/')}/${url.trimStart('/')}"
         }
     }
 }

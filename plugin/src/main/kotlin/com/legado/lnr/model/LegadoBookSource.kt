@@ -73,24 +73,50 @@ data class LegadoBookSource(
 ) {
     /**
      * 获取探索页 URL 列表
+     * 支持三种格式：
+     * 1. JSON 数组: [{"title":"推荐","url":"..."},...]
+     * 2. 换行格式: 分类名::url\n分类名2::url2
+     * 3. 单个 URL
      */
     val exploreUrlList: List<Pair<String, String>>
         get() {
             if (exploreUrl.isBlank()) return emptyList()
-            return try {
-                // 尝试解析 JSON 数组
-                val mapper = com.fasterxml.jackson.databind.ObjectMapper()
-                val typeRef = object : com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Any>>>() {}
-                val list = mapper.readValue<List<Map<String, Any>>>(exploreUrl, typeRef)
-                list.mapNotNull { map ->
-                    val name = map["title"]?.toString() ?: map["name"]?.toString() ?: ""
-                    val url = map["url"]?.toString() ?: ""
-                    if (url.isNotBlank()) Pair(name, url) else null
+            val raw = exploreUrl.trim()
+
+            // 1. 尝试 JSON 数组
+            if (raw.startsWith("[")) {
+                return try {
+                    val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+                    val typeRef = object : com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Any>>>() {}
+                    val list = mapper.readValue<List<Map<String, Any>>>(raw, typeRef)
+                    list.mapNotNull { map ->
+                        val name = map["title"]?.toString() ?: map["name"]?.toString() ?: ""
+                        val url = map["url"]?.toString() ?: ""
+                        if (url.isNotBlank()) Pair(name, url) else null
+                    }
+                } catch (e: Exception) {
+                    emptyList()
                 }
-            } catch (e: Exception) {
-                // 单个 URL
-                listOf(Pair("发现", exploreUrl))
             }
+
+            // 2. 尝试换行格式: name::url
+            if (raw.contains("::") || raw.contains("\n")) {
+                return raw.split("\n")
+                    .mapNotNull { line ->
+                        val trimmed = line.trim()
+                        if (trimmed.isBlank()) return@mapNotNull null
+                        val parts = trimmed.split("::", limit = 2)
+                        if (parts.size == 2) {
+                            Pair(parts[0].trim(), parts[1].trim())
+                        } else {
+                            // 单行 URL，无分类名
+                            if (trimmed.startsWith("http")) Pair("发现", trimmed) else null
+                        }
+                    }
+            }
+
+            // 3. 单个 URL
+            return listOf(Pair("发现", raw))
         }
 
     /**
@@ -166,9 +192,11 @@ data class RuleToc(
     @JsonProperty("init") val init: String = "",
     @JsonProperty("list") val list: String = "",
     @JsonProperty("name") val name: String = "",
+    @JsonProperty("content") val content: String = "",
     @JsonProperty("coverUrl") val coverUrl: String = "",
     @JsonProperty("wordCount") val wordCount: String = "",
-    @JsonProperty("updateTime") val updateTime: String = ""
+    @JsonProperty("updateTime") val updateTime: String = "",
+    @JsonProperty("nextUrl") val nextUrl: String = ""
 )
 
 /**
@@ -179,5 +207,8 @@ data class RuleContent(
     @JsonProperty("content") val content: String = "",
     @JsonProperty("title") val title: String = "",
     @JsonProperty("replaceRegex") val replaceRegex: String = "",
-    @JsonProperty("imageStyle") val imageStyle: String = ""
+    @JsonProperty("imageStyle") val imageStyle: String = "",
+    @JsonProperty("nextContentUrl") val nextContentUrl: String = "",
+    @JsonProperty("sourceRegex") val sourceRegex: String = "",
+    @JsonProperty("webJs") val webJs: String = ""
 )

@@ -47,9 +47,7 @@ object TocAdapter {
             val tocUrl = RuleExecutor.getString(html, rule.tocUrl)
             if (tocUrl.isNotBlank()) {
                 Logger.d("获取到目录 URL: $tocUrl")
-                return if (tocUrl.startsWith("http")) tocUrl else {
-                    "${source.bookSourceUrl}${if (tocUrl.startsWith("/")) "" else "/"}$tocUrl"
-                }
+                return resolveUrl(source.bookSourceUrl, tocUrl)
             }
         }
 
@@ -65,20 +63,19 @@ object TocAdapter {
     ): BookVolumes {
         val rule = source.ruleToc
 
-        // 执行初始化规则
-        val initHtml = if (rule.init.isNotBlank()) {
+        // init 规则：通常是 JS 预处理，不返回 HTML
+        // 只在 init 是 JS 规则时执行，不替换 html
+        if (rule.init.isNotBlank()) {
             Logger.d("执行目录初始化规则: ${rule.init}")
-            RuleExecutor.executeRule(html, rule.init)?.toString() ?: html
-        } else {
-            html
+            RuleExecutor.executeRule(html, rule.init)
         }
 
         return ErrorHandler.safeExecute(BookVolumes.empty(bookUrl)) { errorMessage ->
             Logger.e("解析目录失败: $errorMessage")
         } {
-            val chapterList = RuleExecutor.executeRule(initHtml, rule.list)
-            if (chapterList !is List<*>) {
-                Logger.w("目录列表解析结果不是数组")
+            val chapterList = RuleExecutor.getElements(html, rule.list)
+            if (chapterList.isEmpty()) {
+                Logger.w("目录列表解析结果为空")
                 return@safeExecute BookVolumes.empty(bookUrl)
             }
 
@@ -95,30 +92,44 @@ object TocAdapter {
         }
     }
 
-    private fun parseChapterItem(
-        item: Any?,
+    private suspend fun parseChapterItem(
+        item: Any,
         rule: com.legado.lnr.model.RuleToc,
         source: LegadoBookSource
     ): Chapter? {
-        if (item == null) return null
-
         return ErrorHandler.safeExecute(null) { errorMessage ->
             Logger.e("解析单个章节失败: $errorMessage")
         } {
             val name = RuleExecutor.getStringFromElement(item, rule.name)
-            val url = RuleExecutor.getStringFromElement(item, "href")
+            // 用 rule.content 取章节 URL，回退到 href
+            val urlRule = if (rule.content.isNotBlank()) rule.content else "@href"
+            val url = RuleExecutor.getStringFromElement(item, urlRule)
 
             if (name.isBlank() || url.isBlank()) return@safeExecute null
 
-            val fullUrl = if (url.startsWith("http")) url else {
-                "${source.bookSourceUrl}${if (url.startsWith("/")) "" else "/"}$url"
-            }
+            val fullUrl = resolveUrl(source.bookSourceUrl, url)
 
             Chapter(
                 id = fullUrl,
                 title = name,
                 volumeId = ""
             )
+        }
+    }
+
+    /**
+     * 解析相对 URL 为绝对 URL
+     */
+    private fun resolveUrl(baseUrl: String, url: String): String {
+        if (url.isBlank()) return ""
+        if (url.startsWith("http")) return url
+        if (url.startsWith("//")) return "https:$url"
+        return try {
+            val base = java.net.URL(baseUrl)
+            java.net.URL(base, url).toString()
+        } catch (e: Exception) {
+            // 回退到简单拼接
+            "${baseUrl.trimEnd('/')}/${url.trimStart('/')}"
         }
     }
 }

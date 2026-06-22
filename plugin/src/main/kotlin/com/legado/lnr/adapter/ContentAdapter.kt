@@ -12,6 +12,11 @@ import io.nightfish.lightnovelreader.api.book.ChapterContent
 object ContentAdapter {
 
     /**
+     * 正文分页最大拉取次数，防止死循环
+     */
+    private const val MAX_NEXT_PAGE = 20
+
+    /**
      * 获取章节正文
      */
     suspend fun getChapterContent(
@@ -67,7 +72,12 @@ object ContentAdapter {
                 content = applyReplaceRules(content, rule.replaceRegex)
             }
 
-            // 清理 HTML 标签
+            // 处理正文分页（nextContentUrl）
+            if (rule.nextContentUrl.isNotBlank()) {
+                content = fetchNextPages(content, html, source, chapterUrl)
+            }
+
+            // 清理 HTML 标签（保留段落结构）
             content = cleanHtmlContent(content)
 
             Logger.d("正文解析完成: ${content.length} 字符")
@@ -78,6 +88,51 @@ object ContentAdapter {
                 content = content
             )
         }
+    }
+
+    /**
+     * 拉取正文分页，拼接所有页内容
+     */
+    private suspend fun fetchNextPages(
+        initialContent: String,
+        initialHtml: String,
+        source: LegadoBookSource,
+        chapterUrl: String
+    ): String {
+        val rule = source.ruleContent
+        val allContent = StringBuilder(initialContent)
+        var currentHtml = initialHtml
+        val visitedUrls = mutableSetOf(chapterUrl)
+
+        var pageCount = 0
+        while (pageCount < MAX_NEXT_PAGE) {
+            val nextUrl = RuleExecutor.getString(currentHtml, rule.nextContentUrl)
+            if (nextUrl.isBlank()) break
+
+            val resolvedNextUrl = resolveUrl(source.bookSourceUrl, nextUrl)
+            if (visitedUrls.contains(resolvedNextUrl)) {
+                Logger.w("检测到分页 URL 循环，停止: $resolvedNextUrl")
+                break
+            }
+            visitedUrls.add(resolvedNextUrl)
+
+            Logger.d("拉取正文分页: $resolvedNextUrl")
+            val nextHtml = RuleExecutor.fetchUrl(resolvedNextUrl, source.headerMap)
+            if (nextHtml.isBlank()) break
+
+            val nextContent = RuleExecutor.getString(nextHtml, rule.content)
+            if (nextContent.isBlank()) break
+
+            allContent.append(nextContent)
+            currentHtml = nextHtml
+            pageCount++
+        }
+
+        if (pageCount > 0) {
+            Logger.d("正文分页拉取完成: 共 $pageCount 页")
+        }
+
+        return allContent.toString()
     }
 
     private fun applyReplaceRules(content: String, replaceRegex: String): String {
@@ -107,17 +162,37 @@ object ContentAdapter {
         }
     }
 
+    /**
+     * 清理 HTML 内容，保留段落结构和图片
+     */
     private fun cleanHtmlContent(content: String): String {
         var result = content
 
         return ErrorHandler.safeExecute(result) { errorMessage ->
             Logger.e("清理 HTML 内容失败: $errorMessage")
         } {
-            // 移除 HTML 标签
-            result = result.replace(Regex("<br[^>]*>"), "\n")
-            result = result.replace(Regex("<p[^>]*>"), "\n")
-            result = result.replace(Regex("</p>"), "")
+            // 将块级元素转换为换行
+            result = result.replace(Regex("(?i)<br\\s*/?>"), "\n")
+            result = result.replace(Regex("(?i)</p>"), "\n")
+            result = result.replace(Regex("(?i)</div>"), "\n")
+            result = result.replace(Regex("(?i)</h[1-6]>"), "\n")
+            result = result.replace(Regex("(?i)<p[^>]*>"), "")
+            result = result.replace(Regex("(?i)<div[^>]*>"), "")
+
+            // 保留图片标签：先用占位符替换，最后还原
+            val images = Regex("(?i)<img[^>]*>").findAll(result).map { it.value }.toList()
+            result = result.replace(Regex("(?i)<img[^>]*>"), "\u0000IMG\u0000")
+
+            // 移除其他 HTML 标签
             result = result.replace(Regex("<[^>]+>"), "")
+
+            // 还原图片
+            var imgIndex = 0
+            while (result.contains("\u0000IMG\u0000") && imgIndex < images.size) {
+                result = result.replaceFirst("\u0000IMG\u0000", images[imgIndex])
+                imgIndex++
+            }
+            result = result.replace("\u0000IMG\u0000", "")
 
             // 解码 HTML 实体
             result = result.replace("&nbsp;", " ")
@@ -126,12 +201,32 @@ object ContentAdapter {
             result = result.replace("&amp;", "&")
             result = result.replace("&quot;", "\"")
             result = result.replace("&#39;", "'")
+            result = result.replace("&ldquo;", "\u201C")
+            result = result.replace("&rdquo;", "\u201D")
+            result = result.replace("&hellip;", "\u2026")
+            result = result.replace("&mdash;", "\u2014")
 
             // 清理多余空白
+            result = result.replace(Regex("[ \\t]+"), " ")
+            result = result.replace(Regex(" *\n *"), "\n")
             result = result.replace(Regex("\n{3,}"), "\n\n")
             result = result.trim()
 
             result
+        }
+    }
+
+    /**
+     * 解析相对 URL 为绝对 URL
+     */
+    private fun resolveUrl(baseUrl: String, url: String): String {
+        if (url.startsWith("http")) return url
+        if (url.startsWith("//")) return "https:$url"
+        return try {
+            val base = java.net.URL(baseUrl)
+            java.net.URL(base, url).toString()
+        } catch (e: Exception) {
+            "${baseUrl.trimEnd('/')}/${url.trimStart('/')}"
         }
     }
 }

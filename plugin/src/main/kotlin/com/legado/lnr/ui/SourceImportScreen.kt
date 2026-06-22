@@ -262,16 +262,13 @@ private fun parseSourcesFromJson(json: String): List<LegadoBookSource> {
  * 导入书源
  */
 private fun importSources(sourceManager: SourceManager, sources: List<LegadoBookSource>): Int {
-    var count = 0
-    for (source in sources) {
-        if (source.enabled && !sourceManager.getAllSources().any { it.bookSourceUrl == source.bookSourceUrl }) {
-            sourceManager.importFromJson(
-                com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(source)
-            )
-            count++
-        }
+    val mapper = com.fasterxml.jackson.databind.ObjectMapper().apply {
+        configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+        registerModule(com.fasterxml.jackson.module.kotlin.KotlinModule.Builder().build())
     }
-    return count
+    // 一次性序列化整个列表，避免逐个序列化导致的性能问题和重复解析
+    val json = mapper.writeValueAsString(sources)
+    return sourceManager.importFromJson(json)
 }
 
 /**

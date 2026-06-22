@@ -17,6 +17,21 @@ class RhinoHelper(private val bookSource: BookSource? = null) {
         initEngine()
     }
 
+    companion object {
+        @Volatile
+        private var sharedHelper: RhinoHelper? = null
+
+        /**
+         * 执行 JS（使用共享实例，线程不安全，仅用于简单场景）
+         * 多线程或带状态的 JS 应自行 new RhinoHelper()
+         */
+        @Synchronized
+        fun evalJS(js: String, content: String? = null): String? {
+            val helper = sharedHelper ?: RhinoHelper().also { sharedHelper = it }
+            return helper.eval(js, content)
+        }
+    }
+
     private fun initEngine() {
         cx = Context.enter().apply {
             optimizationLevel = -1

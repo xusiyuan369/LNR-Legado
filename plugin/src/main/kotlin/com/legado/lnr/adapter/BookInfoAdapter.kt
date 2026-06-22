@@ -37,25 +37,24 @@ object BookInfoAdapter {
     ): BookInformation {
         val rule = source.ruleBookInfo
 
-        // 执行初始化规则
-        val initHtml = if (rule.init.isNotBlank()) {
+        // init 规则：通常是 JS 预处理，用于设置变量等，不返回 HTML
+        // 只执行不替换 html
+        if (rule.init.isNotBlank()) {
             Logger.d("执行初始化规则: ${rule.init}")
-            RuleExecutor.executeRule(html, rule.init)?.toString() ?: html
-        } else {
-            html
+            RuleExecutor.executeRule(html, rule.init)
         }
 
         return ErrorHandler.safeExecute(BookInformation.empty()) { errorMessage ->
             Logger.e("解析书籍信息失败: $errorMessage")
         } {
-            val name = RuleExecutor.getString(initHtml, rule.name)
-            val author = RuleExecutor.getString(initHtml, rule.author)
-            val coverUrl = RuleExecutor.getString(initHtml, rule.coverUrl)
-            val intro = RuleExecutor.getString(initHtml, rule.intro)
-            val kind = RuleExecutor.getString(initHtml, rule.kind)
-            val lastChapter = RuleExecutor.getString(initHtml, rule.lastChapter)
-            val updateTime = RuleExecutor.getString(initHtml, rule.updateTime)
-            val wordCount = RuleExecutor.getString(initHtml, rule.wordCount)
+            val name = RuleExecutor.getString(html, rule.name)
+            val author = RuleExecutor.getString(html, rule.author)
+            val coverUrl = RuleExecutor.getString(html, rule.coverUrl)
+            val intro = RuleExecutor.getString(html, rule.intro)
+            val kind = RuleExecutor.getString(html, rule.kind)
+            val lastChapter = RuleExecutor.getString(html, rule.lastChapter)
+            val updateTime = RuleExecutor.getString(html, rule.updateTime)
+            val wordCount = RuleExecutor.getString(html, rule.wordCount)
 
             Logger.d("书籍信息解析完成: $name, $author")
 
@@ -63,11 +62,26 @@ object BookInfoAdapter {
                 id = bookUrl,
                 title = name,
                 author = author,
-                coverUrl = coverUrl,
+                coverUrl = resolveUrl(source.bookSourceUrl, coverUrl),
                 description = intro,
                 wordCount = wordCount,
                 lastUpdated = parseUpdateTime(updateTime)
             )
+        }
+    }
+
+    /**
+     * 解析相对 URL 为绝对 URL
+     */
+    private fun resolveUrl(baseUrl: String, url: String): String {
+        if (url.isBlank()) return ""
+        if (url.startsWith("http")) return url
+        if (url.startsWith("//")) return "https:$url"
+        return try {
+            val base = java.net.URL(baseUrl)
+            java.net.URL(base, url).toString()
+        } catch (e: Exception) {
+            "${baseUrl.trimEnd('/')}/${url.trimStart('/')}"
         }
     }
 
